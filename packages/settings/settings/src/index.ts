@@ -8,11 +8,11 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import type z from '@deepseek-ai/schemastery'
-import { redactSecrets } from './redact.ts'
+import { assertRedactionProvable, redactSecrets } from './redact.ts'
 import type { RedactedSecret } from './redact.ts'
 import type { SettingsNamespace, SettingsUpdateSource } from './types.ts'
 
-export { redactSecrets } from './redact.ts'
+export { redactSecrets, assertRedactionProvable, unprovenSecretPaths } from './redact.ts'
 export type { RedactedSecret, RedactedValue } from './redact.ts'
 export type { SettingsNamespace, SettingsUpdateSource } from './types.ts'
 
@@ -472,7 +472,10 @@ export abstract class SettingsProvider extends Service {
   /**
    * Describe every registered namespace for configuration surfaces, including
    * the composition `base` and raw user layers so a form can mark which fields
-   * the user overrode (presence in `user`) and what a reset returns to.
+   * the user overrode (presence in `user`) and what a reset returns to. Under
+   * `redactSecrets`, each namespace's schema must prove that every declared
+   * secret is reachable through the walked containers; an unprovable schema
+   * fails loud instead of letting a secret ride the descriptor.
    * @param options - redaction switch; wire surfaces must redact.
    * @returns one descriptor per registered namespace, in registration order.
    */
@@ -500,6 +503,7 @@ export abstract class SettingsProvider extends Service {
       }
       if (options?.redactSecrets !== true) return descriptor
       const schema = registration.schema as z<never>
+      assertRedactionProvable(schema, String(registration.ns))
       const redacted = redactSecrets(schema, registration.resolved)
       return {
         ...descriptor,

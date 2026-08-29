@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { redactSecrets, settingsNamespace } from '../src/index.ts'
+import { assertRedactionProvable, redactSecrets, settingsNamespace, unprovenSecretPaths } from '../src/index.ts'
 import { MemorySettings } from './memory.ts'
 
 const Profile = z.object({
@@ -103,6 +103,78 @@ describe('redactSecrets', () => {
   })
 })
 
+describe('assertRedactionProvable', () => {
+  it('accepts a schema whose secrets sit under object, dict, and array containers', () => {
+    expect(() => { assertRedactionProvable(Adapter as z<never>, 'adapter') }).not.toThrow()
+  })
+
+  it('accepts compound types that declare no secret beneath them', () => {
+    const Mixed = z.object({
+      mode: z.union([z.string(), z.number()]),
+      pair: z.tuple([z.string(), z.number()]),
+      merged: z.intersect([z.object({ a: z.string() }), z.object({ b: z.number() })]),
+      stamp: z.transform(z.string(), (value: string) => value.length),
+      labels: z.dict(z.string(), z.string()),
+    })
+    expect(() => { assertRedactionProvable(Mixed as z<never>, 'mixed') }).not.toThrow()
+  })
+
+  it('tolerates compound nodes missing their relation maps', () => {
+    expect(unprovenSecretPaths({ type: 'union' } as never)).toEqual([])
+    expect(unprovenSecretPaths({ type: 'transform' } as never)).toEqual([])
+  })
+
+  it('refuses a secret behind a union branch, naming the namespace and path', () => {
+    const Hidden = z.object({
+      auth: z.union([z.string(), z.object({ token: z.string().role('secret') })]),
+    })
+    expect(unprovenSecretPaths(Hidden as z<never>)).toEqual([['auth', '*', 'token']])
+    expect(() => { assertRedactionProvable(Hidden as z<never>, 'adapter') }).toThrow(
+      'settings: cannot prove redaction for adapter',
+    )
+  })
+
+  it('refuses a secret behind an intersection member and a tuple element', () => {
+    const Merged = z.object({
+      a: z.intersect([z.object({}), z.object({ token: z.string().role('secret') })]),
+      b: z.tuple([z.string(), z.object({ token: z.string().role('secret') })]),
+    })
+    expect(unprovenSecretPaths(Merged as z<never>)).toEqual([
+      ['a', '*', 'token'],
+      ['b', '*', 'token'],
+    ])
+  })
+
+  it('refuses a secret behind a transform and a materialized lazy reference', () => {
+    const Wrapped = z.object({
+      a: z.transform(z.object({ token: z.string().role('secret') }), value => value),
+      b: z.lazy(() => z.object({ token: z.string().role('secret') })),
+    })
+    ;(Wrapped as z<never>).toJSON()
+    expect(unprovenSecretPaths(Wrapped as z<never>)).toEqual([
+      ['a', '*', 'token'],
+      ['b', '*', 'token'],
+    ])
+  })
+
+  it('refuses an unmaterialized lazy reference whose inner the proof cannot analyze', () => {
+    expect(() => { assertRedactionProvable(z.lazy(() => z.string()) as z<never>, 'lazy-ns') }).toThrow(
+      'the redactor does not walk at *',
+    )
+  })
+
+  it('refuses a schema type the proof does not recognize', () => {
+    expect(unprovenSecretPaths({ type: 'exotic' } as never)).toEqual([[]])
+    expect(() => { assertRedactionProvable({ type: 'exotic' } as never, 'exotic-ns') }).toThrow('<root>')
+  })
+
+  it('refuses a secret declared on a dict key schema the walker never traverses', () => {
+    const Keyed = z.object({ map: z.dict(z.string(), z.string().role('secret')) })
+    expect(unprovenSecretPaths(Keyed as z<never>)).toEqual([['map', '*']])
+    expect(() => { assertRedactionProvable(Keyed as z<never>, 'keyed') }).toThrow(/map\.\*/)
+  })
+})
+
 describe('describe() layers and redaction', () => {
   const NS = settingsNamespace('adapter')
 
@@ -164,5 +236,19 @@ describe('describe() layers and redaction', () => {
     expect(descriptor?.secrets).toEqual([{ path: ['apiKey'], set: true }])
     const [verbatim] = ctx.settings.describe()
     expect(verbatim?.value).toEqual({ apiKey: 'user-key', baseURL: 'https://user' })
+  })
+
+  it('refuses the wire read of a namespace whose schema cannot prove its secrets', async () => {
+    const ctx = await boot()
+    const Hidden = z.object({
+      auth: z.union([z.string(), z.object({ token: z.string().role('secret') })]),
+    })
+    ctx.settings.register(NS, Hidden, { base: { auth: { token: 'sk-live' } } })
+    expect(() => ctx.settings.describe({ redactSecrets: true })).toThrow(
+      'settings: cannot prove redaction for adapter',
+    )
+    // The owner read stays verbatim; only the wire face refuses.
+    const [verbatim] = ctx.settings.describe()
+    expect(verbatim?.value).toEqual({ auth: { token: 'sk-live' } })
   })
 })

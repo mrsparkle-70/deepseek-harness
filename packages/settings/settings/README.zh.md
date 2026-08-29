@@ -149,7 +149,7 @@ scope.update({ density: 'compact' })   // merges into the user section and persi
 这些限制说明本服务何时不合适或需要特别注意。它们是当前包约束，不是任务积压。
 
 - **单一用户层**——解析只认识 schema 默认值、一个组合 `base` 与一个用户文档；它不记录每个解析值由哪一层提供。
-- **`redactSecrets` 并非一条可被证明的协议边界**——遍历器只跟随 `object`/`dict`/`array` 容器，因此只能经由 union、intersection 或 transform 抵达的 `role('secret')` 字段会被原样返回，且 `secrets` 列表为空；序列化 schema 还会把 secret 字段的默认值带给每个客户端。两种情况都不会被拒绝；机密无法经由被遍历的容器抵达的 schema，绝不可注册到暴露于协议的 namespace 上。fail-closed 的 `describeForWire()`——拒绝自己无法证明安全的 schema，并对序列化封装与错误文本做净化——是暂缓的答案。
+- **脱敏只覆盖 schema 声明的机密，且序列化 schema 仍携带默认值**——协议读取（`describe` 且 `redactSecrets`）会拒绝把 `role('secret')` 放在遍历器不跟随的容器之后（union 分支、intersection 成员、tuple 元素、transform、lazy 引用或 `dict` 键 schema）、或放在其无法识别的类型之后的 schema；遍历器则会剥离每一条经由 `object`/`dict`/`array` 可达的机密。刻意不进 schema 的机密——例如合法携带 `Authorization` 的纯字符串 `headers` 字典——没有任何声明，也就没有任何东西剥离它；序列化的 schema 封装仍会把 secret 字段的 `.default(...)` 带给每个客户端。
 - **跨进程并发由提供方定义**——服务仅在进程内按 namespace 串行写入；跨进程并发按提供方行为收敛（文件提供方在写锁下读-改-写，因此并发写入者不会丢掉彼此的 namespace，同 namespace 冲突按后写胜出解决）。
 
 <a id="dev-note"></a>
@@ -158,6 +158,6 @@ scope.update({ density: 'compact' })   // merges into the user section and persi
 <details>
 <summary>维护者的工作上下文——点击展开</summary>
 
-本开发备注是维护者的工作上下文：尚未决定的开放设计方向。它明确非权威——已发布的行为、限制与已接受的理由见上文各节与包代码。代码 TODO 中记录的开放方向：把公开的 `ns` 参数更名为 `namespace`（API、提供方约定、实现、测试与消费方同步）；注册释放时停用所有 watcher 并等待其 tail，让回调不越过 registrant fiber 存活；替换注册从持久化分节重新解析，让进行中的旧写入不会把它留成陈旧值；改用属性安全的对象构造，让 `__proto__` 这类合法 JSON 键保持为自有数据。fail-closed 的 `describeForWire()` 净化器是上文脱敏限制的暂缓答案。
+本开发备注是维护者的工作上下文：尚未决定的开放设计方向。它明确非权威——已发布的行为、限制与已接受的理由见上文各节与包代码。代码 TODO 中记录的开放方向：把公开的 `ns` 参数更名为 `namespace`（API、提供方约定、实现、测试与消费方同步）；注册释放时停用所有 watcher 并等待其 tail，让回调不越过 registrant fiber 存活；替换注册从持久化分节重新解析，让进行中的旧写入不会把它留成陈旧值；改用属性安全的对象构造，让 `__proto__` 这类合法 JSON 键保持为自有数据。脱敏的剩余缺口是序列化的 schema 封装：它仍携带 secret 字段的 `.default(...)`，协议拒绝消息也可能引用 schema 文本。
 
 </details>
